@@ -12,7 +12,19 @@ window.SHOTAPP = window.SHOTAPP || {};
   const ZONES = INDEX.zones;
   const STYLES = INDEX.styles;
   const SEASONS = INDEX.seasons;
-  const PINNED = ["ant", "luka", "sga"];
+
+  // Pinned tabs are a starting point, not a roster: keep the players the page has
+  // always opened with when the index has them, and otherwise take the top of the
+  // index so the page works for a 27-player or a 107-player roster.
+  const PREFERRED_PINS = ["anthony-edwards", "luka-doncic", "shai-gilgeous-alexander"];
+  const PINNED = (() => {
+    const keys = PREFERRED_PINS.filter((k) => INDEX.players.some((p) => p.key === k));
+    for (const p of INDEX.players) {
+      if (keys.length >= 3) break;
+      if (!keys.includes(p.key)) keys.push(p.key);
+    }
+    return keys;
+  })();
 
   // Eight seasons need more hues than the three the page started with. Oldest is
   // cool, newest warm, so the sequence reads in one direction everywhere.
@@ -36,7 +48,7 @@ window.SHOTAPP = window.SHOTAPP || {};
   const SH = { X: 0, Y: 1, MADE: 2, ZONE: 3, STYLE: 4, PERIOD: 5, DIST: 6 };
 
   const state = {
-    player: PINNED[0],
+    player: PINNED[0] || INDEX.players[0].key,
     season: null,
     game: null,
     colorMode: "make",
@@ -69,27 +81,10 @@ window.SHOTAPP = window.SHOTAPP || {};
   };
   const nameOf = (g) => (g[G.HOME] ? "vs " : "at ") + (g[G.OPP] || "?");
 
-  /* ---------- lazy season loading ---------- */
+  /* ---------- season loading ---------- */
 
-  const pending = new Map();
-  function loadSeason(playerKey, label) {
-    const key = playerKey + "|" + label;
-    if (window.SHOTS && window.SHOTS[key]) return Promise.resolve(window.SHOTS[key]);
-    if (pending.has(key)) return pending.get(key);
-    const p = new Promise((resolve, reject) => {
-      const s = document.createElement("script");
-      s.src = "data/" + playerKey + "-" + label + ".js";
-      s.dataset.season = key;
-      s.onload = () =>
-        window.SHOTS && window.SHOTS[key]
-          ? resolve(window.SHOTS[key])
-          : reject(new Error("empty " + key));
-      s.onerror = () => reject(new Error("missing " + s.src));
-      document.head.appendChild(s);
-    });
-    pending.set(key, p);
-    return p;
-  }
+  // Loading lives in js/data.js so switching to a query backend later is one file.
+  const loadSeason = (playerKey, label) => S.DATA.loadSeason(playerKey, label);
 
   /* ---------- court ---------- */
 
@@ -340,5 +335,5 @@ window.SHOTAPP = window.SHOTAPP || {};
     table.innerHTML = head + "<tbody>" + rows + "</tbody>";
   }
 
-  Object.assign(S, { INDEX, ZONES, STYLES, SEASONS, PINNED, RAMP, ZONE_COLORS, seasonColor, G, SH, state, el, txt, pct, pct0, numCls, player, seasonsOf, seasonMeta, seasonData, aggOf, nameOf, loadSeason, drawChart, renderKpis, renderChart, renderLog });
+  Object.assign(S, { INDEX, ZONES, STYLES, SEASONS, PINNED, RAMP, ZONE_COLORS, seasonColor, G, SH, state, el, txt, pct, pct0, numCls, player, seasonsOf, seasonMeta, seasonData, aggOf, nameOf, loadSeason, drawChart, renderKpis, renderChart, renderLog, courtBase, DATA: S.DATA });
 })(window.SHOTAPP);
