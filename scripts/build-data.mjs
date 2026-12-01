@@ -1,105 +1,196 @@
-// Pull EVERY regular-season shot by a set of NBA players from ESPN's public APIs.
+// Chart every regular-season shot by the All-NBA roster in `meta/players.json`.
 //
-// Scope: players with 2+ All-NBA selections between 2019-20 and 2025-26, charted
-// for every season from 2019-20 through 2026-27.
+// Scope comes from data, not from this file: `meta/selections.json` sets the
+// season window (2002-03 onward), `meta/players.json` sets who is charted and
+// their ESPN ids. A run picks a slice of that scope so the 24-season backfill
+// can be split across jobs (one decade per job, all writing to the same repo).
 //
 // Output (small files, loaded lazily in the browser):
-//   data/index.js             — who exists and which seasons have games
-//   data/<player>-<season>.js — one player-season: aggregates + games + shots
+//   data/index.js                — who exists, which seasons, per-season totals
+//   data/<player>-<season>.js    — one player-season: aggregates + games + shots
+//   data/seasons.js              — per-season league rows for year/decade search
 //
-// The full scope is ~6,500 games and roughly 5 GB of raw play-by-play, so shots
-// are extracted as each game arrives and the payload is then dropped. The
-// on-disk cache is a convenience for local re-runs and is bounded
-// (CACHE_MAX_BYTES, default 1.6 GB) so it cannot fill the workspace.
+// The full scope is ~29,500 games and ~22 GB of raw play-by-play, so play-by-play
+// is never kept: each game is reduced to its shots as it arrives, and only that
+// compact form is cached. Cache is keyed by game, not by player, so a game one
+// player already paid for is free for everyone else in it.
 //
 // Usage:
-//   node scripts/build-data.mjs                 # full build
-//   node scripts/build-data.mjs --refresh       # ignore the cache
-//   node scripts/build-data.mjs --sample 3      # first 3 games per season
-//   node scripts/build-data.mjs --players luka,ant
-//   node scripts/build-data.mjs --limit-games 40
+//   node scripts/build-data.mjs                        # whole window (long)
+//   node scripts/build-data.mjs --decade 2000          # 2002-03 .. 2009-10
+//   node scripts/build-data.mjs --seasons 2002-03,2003-04
+//   node scripts/build-data.mjs --players tim-duncan,dirk-nowitzki
+//   node scripts/build-data.mjs --out /tmp/preview-data
+//   node scripts/build-data.mjs --sample 3             # first 3 games per season
+//   node scripts/build-data.mjs --limit-games 60 --refresh
+//   node scripts/build-data.mjs --verify-ids           # re-check every ESPN id
 
-import { writeFileSync, mkdirSync, existsSync, readFileSync, readdirSync, unlinkSync } from "node:fs";
+import { writeFileSync, mkdirSync, existsSync, readFileSync, unlinkSync } from "node:fs";
+import { buildIndex } from "./build-index.mjs";
 import {
-  ZONES, STYLES, playsUrl, gamelogUrl,
-  getText, getJson, pairOf, confirmIdentity, gamesOf, makeExtractor, mostCommon, aggregate,
+  ZONES, STYLES, HOOP_X, playsUrl, gamelogUrl,
+  getJson, pairOf, confirmIdentity, gamesOf, mostCommon, aggregate, athleteIdOf, zoneOf, styleOf, textDistance,
 } from "./lib.mjs";
 
-const CACHE = ".cache/plays";
-const CACHE_MAX_BYTES = Number(process.env.CACHE_MAX_BYTES || 1_600_000_000);
-mkdirSync(CACHE, { recursive: true });
-
 const ARGS = process.argv.slice(2);
-const REFRESH = ARGS.includes("--refresh");
 const opt = (name, fallback) => {
   const i = ARGS.indexOf(name);
   return i >= 0 ? ARGS[i + 1] : fallback;
 };
+const has = (name) => ARGS.includes(name);
+
+const ROSTER_PATH = opt("--roster", "meta/players.json");
+const SELECTIONS_PATH = opt("--selections", "meta/selections.json");
+const OUT = opt("--out", "data");
+const CACHE = opt("--cache", ".cache/shots");
+const REFRESH = has("--refresh");
+const VERIFY_IDS = has("--verify-ids");
 const SAMPLE = Number(opt("--sample", 0)) || 0;
 const LIMIT_GAMES = Number(opt("--limit-games", 0)) || 0;
-const ONLY = (opt("--players", "") || "").split(",").filter(Boolean);
-const CONCURRENCY = 8;
+const DECADE = opt("--decade", "");
+const ONLY_SEASONS = (opt("--seasons", "") || "").split(",").map((s) => s.trim()).filter(Boolean);
+const ONLY = (opt("--players", "") || "").split(",").map((s) => s.trim()).filter(Boolean);
+const CONCURRENCY = Number(opt("--concurrency", 8)) || 8;
 
-// key: file/manifest name. allNba counts are 1st+2nd+3rd team selections in
-// 2019-20 through 2025-26 (checked against the league's year-by-year list:
-// 105 slots, 88 of them belong to these 27 players).
-const PLAYERS = [
-  { key: "jokic", short: "Jokić", name: "Nikola Jokic", espnId: 3112335, allNba: 7 },
-  { key: "giannis", short: "Giannis", name: "Giannis Antetokounmpo", espnId: 3032977, allNba: 6 },
-  { key: "lebron", short: "LeBron", name: "LeBron James", espnId: 1966, allNba: 6 },
-  { key: "luka", short: "Luka", name: "Luka Doncic", espnId: 3945274, allNba: 6 },
-  { key: "tatum", short: "Tatum", name: "Jayson Tatum", espnId: 4065648, allNba: 5 },
-  { key: "curry", short: "Curry", name: "Stephen Curry", espnId: 3975, allNba: 5 },
-  { key: "kawhi", short: "Kawhi", name: "Kawhi Leonard", espnId: 6450, allNba: 4 },
-  { key: "sga", short: "SGA", name: "Shai Gilgeous-Alexander", espnId: 4278073, allNba: 4 },
-  { key: "cp3", short: "CP3", name: "Chris Paul", espnId: 2779, allNba: 3 },
-  { key: "lillard", short: "Lillard", name: "Damian Lillard", espnId: 6606, allNba: 3 },
-  { key: "butler", short: "Butler", name: "Jimmy Butler", espnId: 6430, allNba: 3 },
-  { key: "embiid", short: "Embiid", name: "Joel Embiid", espnId: 3059318, allNba: 3 },
-  { key: "mitchell", short: "Mitchell", name: "Donovan Mitchell", espnId: 3908809, allNba: 3 },
-  { key: "durant", short: "Durant", name: "Kevin Durant", espnId: 3202, allNba: 3 },
-  { key: "brunson", short: "Brunson", name: "Jalen Brunson", espnId: 3934672, allNba: 3 },
-  { key: "davis", short: "AD", name: "Anthony Davis", espnId: 6583, allNba: 2 },
-  { key: "harden", short: "Harden", name: "James Harden", espnId: 3992, allNba: 2 },
-  { key: "gobert", short: "Gobert", name: "Rudy Gobert", espnId: 3032976, allNba: 2 },
-  { key: "siakam", short: "Siakam", name: "Pascal Siakam", espnId: 3149673, allNba: 2 },
-  { key: "booker", short: "Booker", name: "Devin Booker", espnId: 3136193, allNba: 2 },
-  { key: "towns", short: "KAT", name: "Karl-Anthony Towns", espnId: 3136195, allNba: 2 },
-  { key: "jaylen", short: "J. Brown", name: "Jaylen Brown", espnId: 3917376, allNba: 2 },
-  { key: "ant", short: "Ant", name: "Anthony Edwards", espnId: 4594268, allNba: 2 },
-  { key: "haliburton", short: "Haliburton", name: "Tyrese Haliburton", espnId: 4396993, allNba: 2 },
-  { key: "sabonis", short: "Sabonis", name: "Domantas Sabonis", espnId: 3155942, allNba: 2 },
-  { key: "randle", short: "Randle", name: "Julius Randle", espnId: 3064514, allNba: 2 },
-  { key: "cade", short: "Cade", name: "Cade Cunningham", espnId: 4432166, allNba: 2 },
-];
+/* ---------- scope ---------- */
 
-const SEASONS = [
-  { label: "2019-20", season: 2020 },
-  { label: "2020-21", season: 2021 },
-  { label: "2021-22", season: 2022 },
-  { label: "2022-23", season: 2023 },
-  { label: "2023-24", season: 2024 },
-  { label: "2024-25", season: 2025 },
-  { label: "2025-26", season: 2026 },
-  { label: "2026-27", season: 2027 },
-];
+const rosterFile = JSON.parse(readFileSync(ROSTER_PATH, "utf8"));
+const selections = JSON.parse(readFileSync(SELECTIONS_PATH, "utf8"));
 
-let cacheBytesWritten = 0;
+// ESPN's season param is the year the season ends: 2002-03 is season=2003.
+const endYear = (label) => 2000 + Number(label.slice(5));
+
+const allSeasons = selections.seasons.map((s) => ({
+  label: s.season,
+  season: endYear(s.season),
+  teams: s,
+}));
+
+let seasons = allSeasons;
+if (DECADE) {
+  const start = Number(DECADE);
+  // 2000-01 belongs to the 2000s decade, so match on the starting year.
+  seasons = seasons.filter((s) => Number(s.label.slice(0, 4)) >= start && Number(s.label.slice(0, 4)) < start + 10);
+}
+if (ONLY_SEASONS.length) {
+  const wanted = new Set(ONLY_SEASONS);
+  const unknown = ONLY_SEASONS.filter((s) => !allSeasons.some((x) => x.label === s));
+  if (unknown.length) {
+    console.error(`unknown season(s): ${unknown.join(", ")} (window is ${allSeasons[0].label}..${allSeasons.at(-1).label})`);
+    process.exit(1);
+  }
+  seasons = seasons.filter((s) => wanted.has(s.label));
+}
+if (!seasons.length) {
+  console.error("no seasons selected");
+  process.exit(1);
+}
+
+const shortName = (name) => {
+  const parts = name.split(" ");
+  const last = parts.at(-1);
+  return last.length <= 2 ? parts.slice(-2).join(" ") : last;
+};
+
+let roster = rosterFile.players.map((p) => ({
+  key: p.key,
+  name: p.name,
+  espnId: p.espnId,
+  allNba: p.allNba,
+  first: p.first,
+  second: p.second,
+  third: p.third,
+  short: shortName(p.name),
+}));
+if (ONLY.length) {
+  const unknown = ONLY.filter((k) => !roster.some((p) => p.key === k));
+  if (unknown.length) {
+    console.error(`unknown player key(s): ${unknown.join(", ")}`);
+    process.exit(1);
+  }
+  roster = roster.filter((p) => ONLY.includes(p.key));
+}
+if (!roster.length) {
+  console.error("no players selected");
+  process.exit(1);
+}
+
+/* ---------- per-game shot extraction ---------- */
+
+mkdirSync(CACHE, { recursive: true });
+
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const byId = new Map(roster.map((p) => [p.espnId, p]));
+// Older ESPN feeds pad names with runs of spaces ("Tim    Duncan   made ..."),
+// so name matching normalises whitespace and accepts past or present tense.
+const nameRows = [];
+for (const p of roster) {
+  for (const n of new Set([p.name, p.name.replace(/ (III|II|Jr\.?|Sr\.?)$/i, "")])) {
+    nameRows.push({
+      player: p,
+      re: new RegExp(`^(${esc(n).replace(/ +/g, "\\s+")})\\s+(makes|made|misses|missed)`, "i"),
+    });
+  }
+}
+
+// Reduce one play-by-play to compact shot tuples for whoever on the roster shot
+// it. Everything player-independent (zone, style, distance) is computed here, so
+// the cache is reusable by every player-season that touches this game.
+function extractGame(items) {
+  const out = new Map();
+  for (const p of items) {
+    if (!p.shootingPlay) continue;
+    const text = (p.text ?? "").replace(/\s+/g, " ").trim();
+    if (p.pointsAttempted === 1 || /free throw/i.test(text)) continue;
+
+    let player = byId.get(athleteIdOf(p));
+    if (!player) {
+      const hit = nameRows.find((r) => r.re.test(text));
+      if (!hit) continue;
+      player = hit.player;
+    }
+
+    const x = Number(p.coordinate?.x);
+    const y = Number(p.coordinate?.y);
+    if (!(Number.isFinite(x) && Number.isFinite(y) && x > -5 && x < 55 && y > -5 && y < 50)) continue;
+
+    const made = typeof p.scoringPlay === "boolean" ? p.scoringPlay : /\bmakes\b|\bmade\b/.test(text);
+    const isThree = p.pointsAttempted === 3 || /three point|three-pointer|3-point|3pt|heave/i.test(text);
+    const geom = Math.hypot(x - HOOP_X, y);
+    const dist = textDistance(text) ?? geom;
+    const zone = Math.max(0, ZONES.indexOf(zoneOf({ x, y, isThree, geom })));
+    const style = STYLES.indexOf(styleOf(text));
+
+    const list = out.get(player.key) ?? [];
+    list.push([
+      Math.round(x * 10) / 10,
+      Math.round(y * 10) / 10,
+      made ? 1 : 0,
+      zone,
+      style < 0 ? STYLES.length - 1 : style,
+      p.period?.number ?? 0,
+      Math.round(dist * 10) / 10,
+    ]);
+    out.set(player.key, list);
+  }
+  return out;
+}
+
 let cacheHits = 0;
+let cacheMisses = 0;
 
-async function playsFor(eventId) {
+async function shotsFor(eventId) {
   const file = `${CACHE}/${eventId}.json`;
   if (!REFRESH && existsSync(file)) {
     cacheHits++;
-    return JSON.parse(readFileSync(file, "utf8"));
+    const raw = JSON.parse(readFileSync(file, "utf8"));
+    return new Map(Object.entries(raw));
   }
-  const text = await getText(playsUrl(eventId));
-  // Bounded cache: a full build is ~5 GB of JSON and the workspace is not that big.
-  if (text.length + cacheBytesWritten < CACHE_MAX_BYTES) {
-    writeFileSync(file, text);
-    cacheBytesWritten += text.length;
-  }
-  return JSON.parse(text);
+  cacheMisses++;
+  const body = await getJson(playsUrl(eventId));
+  const shots = extractGame(body.items ?? []);
+  writeFileSync(file, JSON.stringify(Object.fromEntries(shots)));
+  return shots;
 }
 
 /* ---------- main ---------- */
@@ -107,29 +198,29 @@ async function playsFor(eventId) {
 const t0 = Date.now();
 const step = (msg) => console.log(`[${((Date.now() - t0) / 1000).toFixed(0)}s] ${msg}`);
 
-const roster = PLAYERS.filter((p) => !ONLY.length || ONLY.includes(p.key));
-step(`checking ${roster.length} ESPN ids`);
-for (const p of roster) await confirmIdentity(p);
+step(`scope: ${roster.length} players x ${seasons.length} seasons (${seasons[0].label}..${seasons.at(-1).label}) -> ${OUT}/`);
 
-step(`fetching ${roster.length} players x ${SEASONS.length} season gamelogs`);
+if (VERIFY_IDS) {
+  step(`checking ${roster.length} ESPN ids`);
+  for (const p of roster) await confirmIdentity(p);
+}
+
+step("fetching gamelogs");
 const cells = [];
 for (const player of roster) {
-  for (const season of SEASONS) {
+  for (const season of seasons) {
     try {
       const log = await getJson(gamelogUrl(player.espnId, season.season));
       const r = gamesOf(log, SAMPLE);
       cells.push({ player, season, ...r });
-      if (r.games.length) {
-        step(`  ${player.short} ${season.label}: ${r.games.length} games${SAMPLE ? ` (sampling ${r.chosen.length})` : ""}`);
-      }
     } catch (e) {
-      console.warn(`  ! ${player.short} ${season.label}: gamelog failed (${e.message})`);
+      console.warn(`  ! ${player.key} ${season.label}: gamelog failed (${e.message})`);
       cells.push({ player, season, games: [], chosen: [], error: e.message });
     }
   }
 }
 
-// One play-by-play download per unique game, shared across players who played in it.
+// One play-by-play download per unique game, shared by everyone who played in it.
 const watchers = new Map();
 for (const cell of cells) {
   for (const g of cell.chosen) {
@@ -142,11 +233,8 @@ if (LIMIT_GAMES) queue = queue.slice(0, LIMIT_GAMES);
 step(`${queue.length} unique games to chart`);
 
 const cellKey = (p, s) => `${p.key}|${s.label}`;
-const shots = new Map();
-for (const cell of cells) {
-  shots.set(cellKey(cell.player, cell.season), new Map());
-  cell.extract = makeExtractor(cell.player);
-}
+const shotsByCell = new Map();
+for (const cell of cells) shotsByCell.set(cellKey(cell.player, cell.season), new Map());
 
 let done = 0;
 const failures = [];
@@ -155,55 +243,40 @@ await Promise.all(
     while (queue.length) {
       const id = queue.shift();
       try {
-        const items = (await playsFor(id)).items ?? [];
+        const shots = await shotsFor(id);
         for (const cell of watchers.get(id) ?? []) {
-          const { shots: list, skipped } = cell.extract(items);
-          shots.get(cellKey(cell.player, cell.season)).set(id, list);
-          cell.skipped = (cell.skipped ?? 0) + skipped;
+          const list = shots.get(cell.player.key) ?? [];
+          shotsByCell.get(cellKey(cell.player, cell.season)).set(id, list);
         }
       } catch (e) {
         failures.push({ id, error: e.message });
       }
       done++;
-      if (done % 500 === 0) step(`  ${done}/${watchers.size} games charted (${failures.length} failed, cache ${cacheHits} hits)`);
+      if (done % 500 === 0) step(`  ${done}/${watchers.size} games (${failures.length} failed, cache ${cacheHits} hits)`);
     }
   })
 );
-step(`play-by-play done: ${done - failures.length}/${watchers.size} games (${failures.length} failed)`);
+step(`done: ${done - failures.length}/${watchers.size} games (${failures.length} failed, cache hits ${cacheHits}, misses ${cacheMisses})`);
 
 /* ---------- build files ---------- */
 
-mkdirSync("data", { recursive: true });
-const index = {
-  generated: new Date().toISOString(),
-  source:
-    "ESPN public play-by-play + athlete gamelog (sports.core.api.espn.com, site.web.api.espn.com). Shot coordinates as published by ESPN; free throws excluded from shot charts.",
-  allNbaWindow: "2019-20 to 2025-26",
-  seasons: SEASONS.map((s) => s.label),
-  zones: ZONES,
-  styles: STYLES,
-  players: [],
-};
+mkdirSync(OUT, { recursive: true });
 
+const built = new Set(); // "key|season" actually written this run
 const report = [];
 
 for (const player of roster) {
-  const entry = {
-    key: player.key,
-    short: player.short,
-    name: player.displayName ?? player.name,
-    espnId: player.espnId,
-    allNba: player.allNba,
-    seasons: [],
-  };
-
-  for (const season of SEASONS) {
+  for (const season of seasons) {
     const cell = cells.find((c) => c.player.key === player.key && c.season.label === season.label);
-    if (!cell || !cell.games.length) continue;
+    if (!cell || !cell.games.length) {
+      // A season this player did not play: drop any file left from a wider run.
+      const file = `${OUT}/${player.key}-${season.label}.js`;
+      if (existsSync(file)) unlinkSync(file);
+      continue;
+    }
 
-    const shotsByGame = shots.get(cellKey(player, season)) ?? new Map();
-    const agg = aggregate(cell.games, shotsByGame);
-    agg.skipped = cell.skipped ?? 0;
+    const gameShots = shotsByCell.get(cellKey(player, season)) ?? new Map();
+    const agg = aggregate(cell.games, gameShots);
 
     const payload = {
       season: season.label,
@@ -218,59 +291,54 @@ for (const player of roster) {
           g.date, g.opponent, g.home ? 1 : 0, g.result, g.scoreLine,
           Number(g.min) || 0, Number(g.pts) || 0,
           fm ?? 0, fa ?? 0, tm ?? 0, ta ?? 0, ftm ?? 0, fta ?? 0,
-          shotsByGame.get(g.eventId) ?? [],
+          gameShots.get(g.eventId) ?? [],
         ];
       }),
     };
 
-    writeFileSync(
-      `data/${player.key}-${season.label}.js`,
-      `window.SHOTS=window.SHOTS||{};window.SHOTS["${player.key}|${season.label}"]=${JSON.stringify(payload)};\n`
-    );
-
-    entry.seasons.push({
-      season: season.label,
-      team: payload.team,
-      gp: agg.gp,
-      chartedFga: agg.chartedFga,
-      fga: agg.fga,
-    });
+    const body = JSON.stringify(payload);
+    writeFileSync(`${OUT}/${player.key}-${season.label}.js`,
+      `window.SHOTS=window.SHOTS||{};window.SHOTS["${player.key}|${season.label}"]=${body};\n`);
+    built.add(cellKey(player, season));
 
     report.push({
       player: player.short, season: season.label,
       games: agg.gp, charted: agg.chartedGames,
       chartedFga: agg.chartedFga, boxFga: agg.fga,
-      diff: agg.chartedFga - agg.fga, skipped: agg.skipped,
+      diff: agg.chartedFga - agg.fga,
       unreadable: cell.games.length - agg.chartedGames,
     });
   }
-
-  index.players.push(entry);
 }
 
-index.players.sort((a, b) => b.allNba - a.allNba || a.name.localeCompare(b.name));
-writeFileSync("data/index.js", `window.SHOT_INDEX=${JSON.stringify(index)};\n`);
+/* ---------- index + season shard ---------- */
 
-// Drop files for players who are no longer in scope, so shrinking or editing the
-// roster cannot leave orphan player-seasons in the repo. A season that merely
-// failed to download keeps its file: its player key is still in PLAYERS.
-const known = new Set(PLAYERS.map((p) => p.key));
-const stale = readdirSync("data").filter(
-  (f) => f.endsWith(".js") && f !== "index.js" && !known.has(f.split("-")[0])
-);
-for (const f of stale) unlinkSync(`data/${f}`);
-if (stale.length) console.log(`removed ${stale.length} stale file(s): ${stale.join(", ")}`);
+buildIndex(OUT);
 
-/* ---------- console report ---------- */
+/* ---------- prune, scoped to what this run covered ---------- */
 
-console.log("\nplayer | season   | games | charted | chartedFGA vs official | diff | no-coord | uncharted");
+// Only files for players and seasons this run actually built are candidates, so
+// decade jobs running in parallel cannot delete each other's work.
+const stale = [];
+for (const player of roster) {
+  for (const season of seasons) {
+    const file = `${OUT}/${player.key}-${season.label}.js`;
+    if (existsSync(file) && !built.has(cellKey(player, season))) stale.push(file);
+  }
+}
+for (const f of stale) unlinkSync(f);
+if (stale.length) console.log(`removed ${stale.length} stale file(s)`);
+
+/* ---------- report ---------- */
+
+console.log("\nplayer | season   | games | charted | chartedFGA vs official | diff | uncharted");
 for (const r of report) {
   console.log(
     [
-      r.player.padEnd(11), r.season.padEnd(8),
+      r.player.padEnd(13), r.season.padEnd(8),
       String(r.games).padStart(5), String(r.charted).padStart(7),
       `${r.chartedFga} vs ${r.boxFga}`.padStart(22),
-      String(r.diff).padStart(4), String(r.skipped).padStart(8), String(r.unreadable).padStart(9),
+      String(r.diff).padStart(4), String(r.unreadable).padStart(9),
     ].join(" | ")
   );
 }
@@ -280,7 +348,7 @@ const totals = report.reduce(
   { games: 0, shots: 0, box: 0 }
 );
 console.log(
-  `\n${index.players.length} players · ${report.length} player-seasons · ${totals.games} player-games · ${totals.shots} charted attempts (official ${totals.box}, ${(100 * (totals.shots / totals.box)).toFixed(1)}%)`
+  `\n${new Set(report.map((r) => r.player)).size} players · ${report.length} player-seasons · ${totals.games} player-games · ${totals.shots} charted attempts (official ${totals.box}, ${(totals.box ? (100 * totals.shots) / totals.box : 0).toFixed(1)}%)`
 );
 if (failures.length) console.log(`failed games (${failures.length}):`, failures.slice(0, 5));
-console.log(`wrote data/index.js + ${report.length} player-season files (cache hits: ${cacheHits})`);
+console.log(`wrote ${OUT}/index.js, ${OUT}/seasons.js + ${report.length} player-season files (cache ${cacheHits} hits / ${cacheMisses} misses)`);
