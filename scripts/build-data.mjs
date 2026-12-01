@@ -73,13 +73,21 @@ if (DECADE) {
   seasons = seasons.filter((s) => Number(s.label.slice(0, 4)) >= start && Number(s.label.slice(0, 4)) < start + 10);
 }
 if (ONLY_SEASONS.length) {
-  const wanted = new Set(ONLY_SEASONS);
-  const unknown = ONLY_SEASONS.filter((s) => !allSeasons.some((x) => x.label === s));
-  if (unknown.length) {
-    console.error(`unknown season(s): ${unknown.join(", ")} (window is ${allSeasons[0].label}..${allSeasons.at(-1).label})`);
+  const known = new Map(allSeasons.map((s) => [s.label, s]));
+  const malformed = ONLY_SEASONS.filter((s) => !/^\d{4}-\d{2}$/.test(s));
+  if (malformed.length) {
+    console.error(`not a season label: ${malformed.join(", ")} (expected e.g. 2002-03)`);
     process.exit(1);
   }
-  seasons = seasons.filter((s) => wanted.has(s.label));
+  // A season still in progress has no All-NBA team yet, so it is not in
+  // selections.json — but its games exist and should be chartable.
+  seasons = ONLY_SEASONS
+    .map((label) => known.get(label) ?? { label, season: endYear(label), teams: null })
+    .filter((s) => s.season >= allSeasons[0].season);
+  if (!seasons.length) {
+    console.error(`no chartable season in ${ONLY_SEASONS.join(", ")}`);
+    process.exit(1);
+  }
 }
 if (!seasons.length) {
   console.error("no seasons selected");
