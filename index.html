@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>NBA shot profiles — 27 All-NBA players, eight seasons</title>
+<title>NBA shot profiles — every All-NBA player, every season since 2002-03</title>
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="compare.css">
 <body>
 <div class="wrap">
   <header class="top">
@@ -94,6 +95,29 @@
     <div class="legend" id="trendLegend"></div>
   </section>
 
+  <section class="card" id="compareCard">
+    <div class="chart-head">
+      <div>
+        <div class="t">Compare player-seasons</div>
+        <div class="splits" id="compareHint"></div>
+      </div>
+    </div>
+    <div class="bar compare-bar">
+      <div class="pills" id="compareDecades" role="group" aria-label="Decade"></div>
+      <label class="select"><span class="lab">Season</span>
+        <select id="compareSeasonSelect" aria-label="Season"></select>
+      </label>
+    </div>
+    <div class="compare-grid">
+      <div class="pick-list" id="comparePickList"></div>
+      <div>
+        <div class="chips" id="compareChips"></div>
+        <div class="chart-host compare-host" id="compareChart"></div>
+        <table class="compare-table" id="compareTable"></table>
+      </div>
+    </div>
+  </section>
+
   <section>
     <div class="sec-head"><h2>What actually changed</h2><p>Computed from every charted shot in each season.</p></div>
     <div class="card"><ul class="findings" id="findings"></ul></div>
@@ -107,8 +131,10 @@
 </div>
 
 <script src="data/index.js"></script>
+<script src="js/data.js"></script>
 <script src="js/core.js"></script>
 <script src="js/views.js"></script>
+<script src="js/compare.js"></script>
 <script src="js/boot.js"></script>
 </body>
 </html>
