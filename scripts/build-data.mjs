@@ -19,7 +19,7 @@
 //   node scripts/build-data.mjs --players luka,ant
 //   node scripts/build-data.mjs --limit-games 40
 
-import { writeFileSync, mkdirSync, existsSync, readFileSync } from "node:fs";
+import { writeFileSync, mkdirSync, existsSync, readFileSync, readdirSync, unlinkSync } from "node:fs";
 import {
   ZONES, STYLES, playsUrl, gamelogUrl,
   getText, getJson, pairOf, confirmIdentity, gamesOf, makeExtractor, mostCommon, aggregate,
@@ -250,6 +250,16 @@ for (const player of roster) {
 
 index.players.sort((a, b) => b.allNba - a.allNba || a.name.localeCompare(b.name));
 writeFileSync("data/index.js", `window.SHOT_INDEX=${JSON.stringify(index)};\n`);
+
+// Drop files for players who are no longer in scope, so shrinking or editing the
+// roster cannot leave orphan player-seasons in the repo. A season that merely
+// failed to download keeps its file: its player key is still in PLAYERS.
+const known = new Set(PLAYERS.map((p) => p.key));
+const stale = readdirSync("data").filter(
+  (f) => f.endsWith(".js") && f !== "index.js" && !known.has(f.split("-")[0])
+);
+for (const f of stale) unlinkSync(`data/${f}`);
+if (stale.length) console.log(`removed ${stale.length} stale file(s): ${stale.join(", ")}`);
 
 /* ---------- console report ---------- */
 
