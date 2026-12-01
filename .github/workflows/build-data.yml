@@ -1,32 +1,47 @@
-name: Refresh shot data
+name: Chart shot data
 
-# The dashboard's data files are generated from ESPN, not hand-edited, so let CI
-# build them instead of committing ~200 KB of shot tuples by hand.
+# Data files are generated from ESPN, not hand-edited, so CI builds them.
 #
-# Trigger is limited to changes that can alter the output: the build script, the
-# helpers it imports and the player/season lists. The job's own commit only
-# touches data/, so it cannot re-trigger itself.
+# Runs are slices: the 24-season backfill is ~29,500 games, far more than one
+# job should attempt, so a run names a decade, a season list or a player list.
+# Each run writes only the player-season files it charted and then rebuilds
+# data/index.js and data/seasons.js from every file present, so runs cannot
+# erase each other's work.
+#
+# Manual dispatch only while the frontend still reads the previous key scheme;
+# see README for the switch-over.
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - scripts/build-data.mjs
-      - scripts/lib.mjs
-      - .github/workflows/build-data.yml
   workflow_dispatch:
+    inputs:
+      decade:
+        description: "Decade to chart, e.g. 2000, 2010 (blank: whole window)"
+        required: false
+        default: ""
+      seasons:
+        description: "Comma-separated seasons, e.g. 2002-03,2003-04"
+        required: false
+        default: ""
+      players:
+        description: "Comma-separated player keys from meta/players.json (blank: all)"
+        required: false
+        default: ""
+      limit_games:
+        description: "Cap games per run (0 = no cap; use for smoke tests)"
+        required: false
+        default: "0"
 
 permissions:
   contents: write
 
 concurrency:
-  group: refresh-shot-data
-  cancel-in-progress: true
+  group: chart-shot-data
+  cancel-in-progress: false
 
 jobs:
-  refresh:
+  chart:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -34,19 +49,32 @@ jobs:
         with:
           node-version: 20
 
-      # One play-by-play file per game is ~800 KB, so reuse them between runs.
-      - name: Restore play-by-play cache
+      # Games already reduced to shots: ~2 KB each instead of ~800 KB of raw
+      # play-by-play, so a decade of games fits in the cache budget.
+      - name: Restore shot cache
         uses: actions/cache@v4
         with:
-          path: .cache/plays
-          key: plays-${{ github.run_id }}
+          path: .cache/shots
+          key: shots-${{ github.run_id }}
           restore-keys: |
-            plays-
+            shots-
 
-      - name: Build data
-        run: node scripts/build-data.mjs
+      - name: Chart shots
+        env:
+          DECADE: ${{ inputs.decade }}
+          SEASONS: ${{ inputs.seasons }}
+          PLAYERS: ${{ inputs.players }}
+          LIMIT_GAMES: ${{ inputs.limit_games }}
+        run: |
+          args=()
+          [ -n "$DECADE" ] && args+=(--decade "$DECADE")
+          [ -n "$SEASONS" ] && args+=(--seasons "$SEASONS")
+          [ -n "$PLAYERS" ] && args+=(--players "$PLAYERS")
+          [ -n "$LIMIT_GAMES" ] && [ "$LIMIT_GAMES" != "0" ] && args+=(--limit-games "$LIMIT_GAMES")
+          echo "node scripts/build-data.mjs ${args[*]}"
+          node scripts/build-data.mjs "${args[@]}"
 
-      - name: Commit regenerated data
+      - name: Commit charted data
         run: |
           git config user.name "shot-data-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -55,5 +83,5 @@ jobs:
             echo "Data unchanged; nothing to commit."
             exit 0
           fi
-          git commit -m "Regenerate shot data from ESPN"
+          git commit -m "Chart shot data (${{ inputs.decade || inputs.seasons || inputs.players || 'window' }})"
           git push
