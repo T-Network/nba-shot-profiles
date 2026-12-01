@@ -44,7 +44,8 @@ A full build charts ~6,500 games, roughly 5 GB of raw play-by-play. Shots are
 extracted as each game arrives and the payload is dropped, so nothing large is
 held in memory; the optional `.cache/plays/` directory is capped at 1.6 GB
 (`CACHE_MAX_BYTES`) and is git-ignored. GitHub Actions runs the same command and
-commits the result whenever `scripts/build-data.mjs` changes.
+commits the result whenever `scripts/build-data.mjs` or `scripts/lib.mjs`
+changes.
 
 Free throws are excluded from the charts. The build report prints charted
 attempts next to the official box-score attempts for every player-season, so any
