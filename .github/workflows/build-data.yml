@@ -2,24 +2,33 @@ name: Chart shot data
 
 # Data files are generated from ESPN, not hand-edited, so CI builds them.
 #
-# Runs are slices: the 24-season backfill is ~29,500 games, far more than one
-# job should attempt, so a run names a decade, a season list or a player list.
-# Each run writes only the player-season files it charted and then rebuilds
-# data/index.js and data/seasons.js from every file present, so runs cannot
-# erase each other's work.
+# Scope comes from meta/: the roster is every All-NBA player since 2002-03, and a
+# run names a slice of the season window. A push rebuilds the modern seasons for
+# the whole roster; earlier decades are dispatched one at a time, because the full
+# window is ~29,500 games and belongs in several jobs, not one.
 #
-# Manual dispatch only while the frontend still reads the previous key scheme;
-# see README for the switch-over.
+# Each run writes only the player-season files it charted, then rebuilds
+# data/index.js and data/seasons.js from every file present, so runs cannot erase
+# each other's work.
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - scripts/build-data.mjs
+      - scripts/build-index.mjs
+      - scripts/lib.mjs
+      - meta/players.json
+      - meta/selections.json
+      - .github/workflows/build-data.yml
   workflow_dispatch:
     inputs:
       decade:
-        description: "Decade to chart, e.g. 2000, 2010 (blank: whole window)"
+        description: "Decade to chart, e.g. 2000, 2010 (blank: modern seasons)"
         required: false
         default: ""
       seasons:
-        description: "Comma-separated seasons, e.g. 2002-03,2003-04"
+        description: "Comma-separated seasons, e.g. 2002-03,2003-04 (blank: modern seasons)"
         required: false
         default: ""
       players:
@@ -37,6 +46,9 @@ permissions:
 concurrency:
   group: chart-shot-data
   cancel-in-progress: false
+
+env:
+  MODERN_SEASONS: "2019-20,2020-21,2021-22,2022-23,2023-24,2024-25,2025-26,2026-27"
 
 jobs:
   chart:
@@ -59,6 +71,20 @@ jobs:
           restore-keys: |
             shots-
 
+      # Files written before the roster became data used short keys (ant-2024-25)
+      # that no longer match any player in meta/players.json. Their players are
+      # charted again below under the roster keys, so drop the old spellings first.
+      - name: Drop pre-roster files
+        run: |
+          node -e '
+            const fs = require("fs");
+            const keys = new Set(JSON.parse(fs.readFileSync("meta/players.json", "utf8")).players.map((p) => p.key));
+            for (const f of fs.readdirSync("data")) {
+              const m = f.match(/^(.+)-(\d{4}-\d{2})\.js$/);
+              if (m && !keys.has(m[1])) { fs.unlinkSync("data/" + f); console.log("removed " + f); }
+            }
+          '
+
       - name: Chart shots
         env:
           DECADE: ${{ inputs.decade }}
@@ -68,9 +94,10 @@ jobs:
         run: |
           args=()
           [ -n "$DECADE" ] && args+=(--decade "$DECADE")
-          [ -n "$SEASONS" ] && args+=(--seasons "$SEASONS")
+          if [ -n "$SEASONS" ]; then args+=(--seasons "$SEASONS"); fi
           [ -n "$PLAYERS" ] && args+=(--players "$PLAYERS")
-          [ -n "$LIMIT_GAMES" ] && [ "$LIMIT_GAMES" != "0" ] && args+=(--limit-games "$LIMIT_GAMES")
+          if [ -n "$LIMIT_GAMES" ] && [ "$LIMIT_GAMES" != "0" ]; then args+=(--limit-games "$LIMIT_GAMES"); fi
+          if [ -z "$DECADE" ] && [ -z "$SEASONS" ]; then args+=(--seasons "$MODERN_SEASONS"); fi
           echo "node scripts/build-data.mjs ${args[*]}"
           node scripts/build-data.mjs "${args[@]}"
 
@@ -83,5 +110,5 @@ jobs:
             echo "Data unchanged; nothing to commit."
             exit 0
           fi
-          git commit -m "Chart shot data (${{ inputs.decade || inputs.seasons || inputs.players || 'window' }})"
+          git commit -m "Chart shot data (${{ inputs.decade || inputs.seasons || 'modern seasons' }})"
           git push
