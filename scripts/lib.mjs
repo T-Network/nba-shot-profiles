@@ -188,10 +188,12 @@ export function athleteIdOf(play) {
 export function makeExtractor(player) {
   const base = player.displayName ?? player.name;
   const names = [...new Set([base, base.replace(/ (III|II|Jr\.?|Sr\.?)$/i, "")])];
-  const nameRe = new RegExp(
-    `^(${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}) (makes|misses)`,
-    "i"
-  );
+  // Older ESPN feeds pad names with runs of spaces ("Tim    Duncan   made ...")
+  // and write past tense ("made"/"missed") where newer ones write "makes".
+  const namePattern = names
+    .map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ +/g, "\\s+"))
+    .join("|");
+  const nameRe = new RegExp(`^(${namePattern})\\s+(makes|made|misses|missed)`, "i");
 
   return function extract(plays) {
     const shots = [];
@@ -199,7 +201,7 @@ export function makeExtractor(player) {
 
     for (const p of plays) {
       if (!p.shootingPlay) continue;
-      const text = p.text ?? "";
+      const text = (p.text ?? "").replace(/\s+/g, " ").trim();
       if (athleteIdOf(p) !== player.espnId && !nameRe.test(text)) continue;
       if (p.pointsAttempted === 1 || /free throw/i.test(text)) continue; // not a field goal
 
@@ -211,8 +213,9 @@ export function makeExtractor(player) {
         continue;
       }
 
-      const made = typeof p.scoringPlay === "boolean" ? p.scoringPlay : /\bmakes\b/.test(text);
-      const isThree = p.pointsAttempted === 3 || /three point|three-pointer|3-point|heave/i.test(text);
+      const made = typeof p.scoringPlay === "boolean" ? p.scoringPlay : /\bmakes\b|\bmade\b/.test(text);
+      const isThree =
+        p.pointsAttempted === 3 || /three point|three-pointer|3-point|3pt|heave/i.test(text);
       const geom = Math.hypot(x - HOOP_X, y);
       const dist = textDistance(text) ?? geom;
       const zone = ZONES.indexOf(zoneOf({ x, y, isThree, geom }));
