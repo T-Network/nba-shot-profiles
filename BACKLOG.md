@@ -8,7 +8,7 @@ Status values: `queued` · `in progress` · `awaiting check` · `done`
 
 | # | Item | Status |
 |---|---|---|
-| SP-1 | Career mode per player | awaiting check |
+| SP-1 | Career mode per player | done |
 | SP-2 | Game log filters and sorting | queued |
 | SP-3 | Shot chart ↔ shot diet linking (both ways) | queued |
 | SP-4 | Court-region shot filter | queued |
@@ -36,8 +36,14 @@ counts equal `chartedFga` (LeBron: 29,863 + 1,290 = 31,153); one pill is pressed
 a time; every heat bin has a `<title>`; season rows work by click and by keyboard.
 Live check: 15/15.
 
-**Not verified.** The career diet tag width and the heat-map shading were not
-viewed in a real browser.
+**Follow-up (your check).** The career heat-bin hover and title now name the shot
+diet zone (Paint, Short mid, Long mid, Corner 3, Above break 3). Each 2 ft bin
+takes the zone most of its shots had at build time, so the label matches the shot
+diet. A selected game in the game log now shows a "← Back to game log" button
+that returns to the full season log and hides again when no game is selected.
+
+**Not verified.** The career diet tag width, the heat-map shading and the new
+hover text were not viewed in a real browser.
 
 **Known trade-off.** `js/career.js` wraps the season renderers rather than the
 season path branching on career state. That avoided rewriting `js/core.js` (20 KB,
@@ -178,6 +184,7 @@ box score for a spot-checked player-season, and the groups open and close cleanl
 ## Done log
 
 <!-- newest first -->
-- **SP-1** — career mode: career aggregates, heat map, career KPIs, season list,
-  career diet bar. Commits from `f5c5379d` to `f2838308` plus the off-grid fix in
-  `964d00ee`. Live check 15/15. Awaiting your approval.
+- **SP-1 (done)** — career mode: career aggregates, heat map, career KPIs, season
+  list, career diet bar. Commits from `f5c5379d` to `f2838308` plus the off-grid
+  fix in `964d00ee`. Live check 15/15. Approved by you, with two follow-ups:
+  heat-bin hover names the shot diet zone, and the game log has a back button.
