@@ -16,6 +16,18 @@ window.SHOTAPP = window.SHOTAPP || {};
     renderTrend();
     renderFindings();
     renderFooter();
+    syncBackButton();
+  }
+
+  // A selected game turns the game-log button into a back button; without a
+  // selected game, or in career mode, the button stays hidden.
+  function syncBackButton() {
+    const b = document.getElementById("clearGame");
+    if (!b) return;
+    const on = !state.career && state.game != null;
+    b.hidden = !on;
+    b.disabled = !on;
+    b.textContent = "← Back to game log";
   }
 
   async function selectPlayer(key) {
@@ -100,6 +112,7 @@ window.SHOTAPP = window.SHOTAPP || {};
     renderRadar();
     renderTrend();
     renderFooter();
+    syncBackButton();
   }
 
   // Career needs one extra file, so entering the mode waits for it instead of
@@ -141,6 +154,7 @@ window.SHOTAPP = window.SHOTAPP || {};
     state.game = state.game === i ? null : i;
     renderKpis();
     renderChart();
+    syncBackButton();
     [...document.querySelectorAll("#gameLog tr.g")].forEach((r) =>
       r.setAttribute("aria-selected", String(Number(r.dataset.i) === state.game))
     );
@@ -150,6 +164,7 @@ window.SHOTAPP = window.SHOTAPP || {};
     state.game = null;
     renderKpis();
     renderChart();
+    syncBackButton();
     [...document.querySelectorAll("#gameLog tr.g")].forEach((r) => r.setAttribute("aria-selected", "false"));
   });
 
