@@ -72,7 +72,7 @@ window.SHOTAPP = window.SHOTAPP || {};
       };
       node.onerror = () => reject(new Error("missing data/career/" + playerKey + ".js"));
       document.head.appendChild(node);
-    };
+    });
     careerPending.set(playerKey, p);
     return p;
   }
