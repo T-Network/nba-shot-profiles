@@ -174,6 +174,10 @@ export function buildIndex(out = "data") {
     const styles = Object.fromEntries(STYLES.map((s) => [s, [0, 0]]));
     const att = new Array(GRID_W * GRID_H).fill(0);
     const madeGrid = new Array(GRID_W * GRID_H).fill(0);
+    // Shots the season chart can plot but the 0-50 x 0-47 grid cannot hold. They
+    // are counted rather than clamped into an edge bin, so the grid total plus
+    // this figure is exactly the charted total.
+    let offGrid = 0;
 
     const rows = own
       .slice()
@@ -191,8 +195,10 @@ export function buildIndex(out = "data") {
         }
         for (const game of cell.payload.games ?? []) {
           for (const shot of game[13] ?? []) {
-            const bx = Math.min(GRID_W - 1, Math.max(0, Math.floor(shot[0] / GRID_FT)));
-            const by = Math.min(GRID_H - 1, Math.max(0, Math.floor(Math.max(shot[1], 0) / GRID_FT)));
+            const sx = shot[0], sy = shot[1];
+            if (!(sx >= 0 && sx < 50 && sy >= 0 && sy < 47)) { offGrid += 1; continue; }
+            const bx = Math.min(GRID_W - 1, Math.floor(sx / GRID_FT));
+            const by = Math.min(GRID_H - 1, Math.floor(sy / GRID_FT));
             const i = by * GRID_W + bx;
             att[i] += 1;
             if (shot[2]) madeGrid[i] += 1;
@@ -228,7 +234,7 @@ export function buildIndex(out = "data") {
       avgDist: div(total.distSum, total.chartedFga),
       zones,
       styles,
-      grid: { w: GRID_W, h: GRID_H, ft: GRID_FT, att, made: madeGrid },
+      grid: { w: GRID_W, h: GRID_H, ft: GRID_FT, att, made: madeGrid, offGrid },
       rows,
     };
     writeFileSync(
