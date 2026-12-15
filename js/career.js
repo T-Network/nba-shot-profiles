@@ -39,7 +39,7 @@ window.SHOTAPP = window.SHOTAPP || {};
   function statsForCareer(c) {
     if (!c) return null;
     return {
-      label: "Career · " + c.first + " to " + c.last + " · " + c.seasons.length + " seasons",
+      label: c.first + " to " + c.last + " · " + c.seasons.length + " seasons",
       gp: c.gp,
       mpg: c.gp ? c.min / c.gp : 0,
       ppg: c.gp ? c.pts / c.gp : 0,
@@ -102,15 +102,21 @@ window.SHOTAPP = window.SHOTAPP || {};
         const n = g.att[i];
         if (!n) continue;
         const a = 0.05 + 0.85 * Math.pow(n / max, 0.5);
+        const hh = Math.min(g.ft, COURT_D - by * g.ft);
+        const shade = "rgba(255,138,76," + a.toFixed(3) + ")";
         layer.appendChild(S.el("rect", {
           class: "heat",
           "data-bx": bx, "data-by": by, "data-n": n, "data-m": g.made[i],
           x: fx(bx * g.ft).toFixed(1),
-          y: fy(by * g.ft + g.ft).toFixed(1),
+          y: fy(by * g.ft + hh).toFixed(1),
           width: (g.ft * SCALE - 0.6).toFixed(1),
-          height: (g.ft * SCALE - 0.6).toFixed(1),
-          fill: "rgba(255,138,76," + a.toFixed(3) + ")",
-        }));
+          height: (hh * SCALE - 0.6).toFixed(1),
+          fill: shade,
+        }, [
+          S.el("title", {}, [document.createTextNode(
+            n + " attempts, " + g.made[i] + " made (" + (100 * (g.made[i] / n)).toFixed(1) + "%) in this 2 ft bin"
+          )]),
+        ]));
       }
     }
     svg.appendChild(layer);
@@ -157,7 +163,7 @@ window.SHOTAPP = window.SHOTAPP || {};
     }
     title.innerHTML = "Career <small>· " + c.first + " to " + c.last + " · " + c.seasons.length + " seasons</small>";
     splits.textContent = c.gp + " games · " + c.chartedFgm + "-" + c.chartedFga + " charted FG · " +
-      c.skipped + " attempts without coordinates";
+      c.skipped + " without coordinates · " + (c.grid.offGrid || 0) + " outside the half-court box";
     drawHeat(c);
   }
 
@@ -177,7 +183,7 @@ window.SHOTAPP = window.SHOTAPP || {};
       .slice()
       .reverse()
       .map((r) =>
-        '<tr class="g" data-season="' + r.season + '">' +
+        '<tr class="g" data-season="' + r.season + '" tabindex="0">' +
         "<td>" + r.season + "</td>" +
         '<td><span class="opp">' + (r.team || "?") + "</span></td>" +
         "<td>" + r.gp + "</td>" +
@@ -210,7 +216,7 @@ window.SHOTAPP = window.SHOTAPP || {};
     const bar = (label, value, colour, att, made, z) =>
       '<div class="bar-line" title="' + label + " " + z + ": " + made + "-" + att +
       " (" + S.pct0(value) + ' of attempts)">' +
-      '<span class="tag">' + label + "&nbsp;" + made + "-" + att + "</span>" +
+      '<span class="tag">' + label + "&nbsp;" + att.toLocaleString() + "</span>" +
       '<span class="fill" style="width:' + ((value / max) * 100).toFixed(1) + "%;background:" + colour + '"></span></div>';
 
     host.innerHTML = S.ZONES.map((z) =>
@@ -230,6 +236,12 @@ window.SHOTAPP = window.SHOTAPP || {};
     base.header();
     const pills = document.getElementById("seasonPills");
     if (!pills) return;
+    // views.js marks the current season pressed; in career mode no season is
+    // selected, so clearing those keeps one pressed pill, not two.
+    if (S.state.career) {
+      [...pills.querySelectorAll('button[data-season]:not([data-season="career"])')]
+        .forEach((n) => n.setAttribute("aria-pressed", "false"));
+    }
     const b = document.createElement("button");
     b.type = "button";
     b.className = "career-pill";
@@ -263,4 +275,20 @@ window.SHOTAPP = window.SHOTAPP || {};
     if (S.state.career) return renderCareerDiet();
     return base.diet();
   };
+
+  // Season rows in the career log must be reachable without a mouse.
+  document.getElementById("gameLog").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const tr = e.target.closest("tr.g[data-season]");
+    if (!tr) return;
+    e.preventDefault();
+    S.state.career = false;
+    S.state.season = tr.dataset.season;
+    S.state.game = null;
+    S.renderHeader();
+    S.renderKpis();
+    S.renderChart();
+    S.renderLog();
+    S.renderDiet();
+  });
 })(window.SHOTAPP);
