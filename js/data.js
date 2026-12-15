@@ -1,9 +1,9 @@
 // Data access. Everything the page reads goes through here.
 //
-// Static today: player-seasons arrive as <script> files and the per-season shard
-// is one more file. When the dataset outgrows static hosting, only these three
-// functions change (to fetch calls against a query API) — the views keep calling
-// loadSeason/seasonData/loadShard and never touch URLs.
+// Static today: player-seasons arrive as <script> files, the per-season shard
+// is one more, and each player's career aggregate is a third. When the dataset
+// outgrows static hosting, only these functions change (to fetch calls against a
+// query API) — the views keep calling them and never touch URLs.
 window.SHOTAPP = window.SHOTAPP || {};
 (function (S) {
   "use strict";
@@ -48,6 +48,38 @@ window.SHOTAPP = window.SHOTAPP || {};
     return payload || null;
   }
 
+  // Career aggregates are one file per player, so the career view costs one
+  // request rather than one per season.
+  const careerCache = new Map();
+  const careerPending = new Map();
+  window.SHOT_CAREER = window.SHOT_CAREER || {};
+
+  function loadCareer(playerKey) {
+    if (window.SHOT_CAREER[playerKey]) {
+      careerCache.set(playerKey, window.SHOT_CAREER[playerKey]);
+      return Promise.resolve(window.SHOT_CAREER[playerKey]);
+    }
+    if (careerPending.has(playerKey)) return careerPending.get(playerKey);
+
+    const p = new Promise((resolve, reject) => {
+      const node = document.createElement("script");
+      node.src = "data/career/" + playerKey + ".js";
+      node.onload = () => {
+        const payload = window.SHOT_CAREER[playerKey];
+        if (!payload) return reject(new Error("empty career " + playerKey));
+        careerCache.set(playerKey, payload);
+        resolve(payload);
+      };
+      node.onerror = () => reject(new Error("missing data/career/" + playerKey + ".js"));
+      document.head.appendChild(node);
+    };
+    careerPending.set(playerKey, p);
+    return p;
+  }
+
+  const career = (playerKey) =>
+    window.SHOT_CAREER[playerKey] || careerCache.get(playerKey) || null;
+
   let shardPromise = null;
   function loadShard() {
     if (window.SHOT_SEASONS) return Promise.resolve(window.SHOT_SEASONS);
@@ -65,5 +97,5 @@ window.SHOTAPP = window.SHOTAPP || {};
 
   const shard = () => window.SHOT_SEASONS || null;
 
-  S.DATA = { index: INDEX, loadSeason, seasonData, loadShard, shard };
+  S.DATA = { index: INDEX, loadSeason, seasonData, loadShard, shard, loadCareer, career };
 })(window.SHOTAPP);
