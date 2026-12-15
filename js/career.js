@@ -83,12 +83,52 @@ window.SHOTAPP = window.SHOTAPP || {};
 
   /* ---------- heat map ---------- */
 
+  // Same zone rules as scripts/lib.mjs zoneOf; a fallback for an unloaded season.
+  function zoneAt(x, y) {
+    const dx = Math.abs(x - 25);
+    const geom = Math.hypot(x - 25, y);
+    const corner = y <= 13 && dx >= 21.5;
+    if (corner || geom >= 23.75) return corner ? 3 : 4;
+    return geom < 8 ? 0 : geom < 16 ? 1 : 2;
+  }
+
+  // A bin can straddle a zone line, so each bin takes the zone most of its shots
+  // had at build time. Counts come from the season files already loaded, so the
+  // label matches the shot diet.
+  function binZoneIndex(c, g) {
+    const counts = new Uint32Array(g.w * g.h * 5);
+    for (const season of c.seasons) {
+      const d = S.DATA && S.DATA.seasonData ? S.DATA.seasonData(c.key, season) : null;
+      if (!d) continue;
+      for (const game of d.games || []) {
+        for (const s of game[S.G.SHOTS] || []) {
+          const x = s[S.SH.X], y = s[S.SH.Y];
+          if (!(x >= 0 && x < 50 && y >= 0 && y < 47)) continue;
+          const bx = Math.min(g.w - 1, Math.floor(x / g.ft));
+          const by = Math.min(g.h - 1, Math.floor(y / g.ft));
+          counts[(by * g.w + bx) * 5 + s[S.SH.ZONE]]++;
+        }
+      }
+    }
+    const out = new Int8Array(g.w * g.h);
+    for (let i = 0; i < out.length; i++) {
+      let best = -1, top = 0;
+      for (let z = 0; z < 5; z++) {
+        const v = counts[i * 5 + z];
+        if (v > top) { top = v; best = z; }
+      }
+      out[i] = best >= 0 ? best : zoneAt(((i % g.w) + 0.5) * g.ft, (Math.floor(i / g.w) + 0.5) * g.ft);
+    }
+    return out;
+  }
+
   // One rectangle per 2 ft bin, not one circle per shot: a 20-season career is
   // ~20,000 attempts, which is unreadable and slow as dots.
   function drawHeat(c) {
     clearChart();
     const host = document.getElementById("chartHost");
     const g = c.grid;
+    const binZone = binZoneIndex(c, g);
 
     const svg = S.el("svg", { viewBox: "0 0 " + VW + " " + VH, role: "img",
       "aria-label": "Career shot heat map, " + c.chartedFga + " attempts over " + c.seasons.length + " seasons" });
@@ -101,6 +141,7 @@ window.SHOTAPP = window.SHOTAPP || {};
         const i = by * g.w + bx;
         const n = g.att[i];
         if (!n) continue;
+        const zone = S.ZONES[binZone[i]];
         const a = 0.05 + 0.85 * Math.pow(n / max, 0.5);
         const hh = Math.min(g.ft, COURT_D - by * g.ft);
         const shade = "rgba(255,138,76," + a.toFixed(3) + ")";
@@ -114,7 +155,7 @@ window.SHOTAPP = window.SHOTAPP || {};
           fill: shade,
         }, [
           S.el("title", {}, [document.createTextNode(
-            n + " attempts, " + g.made[i] + " made (" + (100 * (g.made[i] / n)).toFixed(1) + "%) in this 2 ft bin"
+            zone + " · " + n + " attempts, " + g.made[i] + " made (" + (100 * (g.made[i] / n)).toFixed(1) + "%) in this 2 ft bin"
           )]),
         ]));
       }
@@ -132,8 +173,10 @@ window.SHOTAPP = window.SHOTAPP || {};
       const n = g.att[by * g.w + bx];
       if (!n) { t.style.opacity = 0; return; }
       const m = g.made[by * g.w + bx];
-      t.innerHTML = "<b>" + n + "</b> attempts · " + m + " made<br>" +
-        (100 * (m / n)).toFixed(1) + "% · " + bx * g.ft + "–" + (bx * g.ft + g.ft) + " ft across";
+      const zone = S.ZONES[binZone[by * g.w + bx]];
+      t.innerHTML = "<b>" + n + "</b> attempts · " + m + " made (" +
+        (100 * (m / n)).toFixed(1) + "%)<br><b>" + zone + "</b> · " +
+        bx * g.ft + "–" + (bx * g.ft + g.ft) + " ft across";
       const box = host.getBoundingClientRect();
       t.style.left = (e.clientX - box.left) + "px";
       t.style.top = (e.clientY - box.top) + "px";
