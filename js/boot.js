@@ -21,6 +21,7 @@ window.SHOTAPP = window.SHOTAPP || {};
   async function selectPlayer(key) {
     state.player = key;
     state.game = null;
+    state.career = false;
     const seasons = seasonsOf();
     if (!seasons.some((s) => s.season === state.season)) {
       // Default to the newest season with a real sample rather than a 4-game snapshot.
@@ -33,9 +34,11 @@ window.SHOTAPP = window.SHOTAPP || {};
     renderPlayerList("");
     document.getElementById("loadState").textContent = "Loading " + seasons.map((s) => s.season).join(", ") + "…";
 
+    const key2 = player().key;
     const results = await Promise.all(
-      seasons.map((s) => loadSeason(player().key, s.season).catch(() => null))
+      seasons.map((s) => loadSeason(key2, s.season).catch(() => null))
     );
+    await S.DATA.loadCareer(key2).catch(() => null);
     if (token !== state.token) return;
     const failed = results.filter((r) => !r).length;
     document.getElementById("loadState").textContent = failed
@@ -88,22 +91,52 @@ window.SHOTAPP = window.SHOTAPP || {};
     if (!e.target.closest(".search")) resultsBox.hidden = true;
   });
 
-  document.getElementById("seasonPills").addEventListener("click", (e) => {
-    const b = e.target.closest("button");
-    if (!b) return;
-    state.season = b.dataset.season;
-    state.game = null;
+  function renderSeasonViews() {
     renderHeader();
     renderKpis();
     renderChart();
     renderLog();
+    renderDiet();
     renderRadar();
     renderTrend();
+    renderFooter();
+  }
+
+  // Career needs one extra file, so entering the mode waits for it instead of
+  // painting a half-empty page.
+  async function enterCareer() {
+    state.career = true;
+    state.game = null;
+    renderHeader();
+    document.getElementById("loadState").textContent = "Loading career…";
+    await S.DATA.loadCareer(player().key).catch(() => null);
+    const c = S.careerOf();
+    document.getElementById("loadState").textContent = c
+      ? c.seasons.length + " seasons · " + c.chartedFga.toLocaleString() + " shots"
+      : "career data failed to load";
+    renderSeasonViews();
+  }
+
+  document.getElementById("seasonPills").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    if (b.dataset.season === "career") return enterCareer();
+    state.career = false;
+    state.season = b.dataset.season;
+    state.game = null;
+    renderSeasonViews();
   });
 
   document.getElementById("gameLog").addEventListener("click", (e) => {
     const tr = e.target.closest("tr.g");
     if (!tr) return;
+    if (tr.dataset.season) {
+      state.career = false;
+      state.season = tr.dataset.season;
+      state.game = null;
+      renderSeasonViews();
+      return;
+    }
     const i = Number(tr.dataset.i);
     state.game = state.game === i ? null : i;
     renderKpis();
@@ -155,5 +188,6 @@ window.SHOTAPP = window.SHOTAPP || {};
   const solidOpening = opening.filter((s) => s.gp >= 20);
   state.season = (solidOpening.length ? solidOpening[solidOpening.length - 1] : opening[opening.length - 1]).season;
   selectPlayer(state.player);
+  if (S.initCompare) S.initCompare();
 
 })(window.SHOTAPP);
